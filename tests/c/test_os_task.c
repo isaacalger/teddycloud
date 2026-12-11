@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -32,10 +33,41 @@ static long status_field(const char *name)
     return value;
 }
 
+static void stack_size_task(void *arg)
+{
+    size_t *size = arg;
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0)
+    {
+        pthread_attr_getstacksize(&attr, size);
+        pthread_attr_destroy(&attr);
+    }
+    else
+    {
+        *size = 1; /* known, but unreadable */
+    }
+    osDeleteTask((OsTaskId)OS_SELF_TASK_ID);
+}
+
+/* Tasks get a stack as large as the code run in them assumes, whatever the libc's default: musl's is 128 KB, and
+   encoding a TAF in an HTTP connection task (a 32 KB POST buffer, the sample buffers, opus) overflowed it. */
+void test_os_task_has_a_large_enough_stack(void)
+{
+    volatile size_t size = 0;
+    assert(osCreateTask("stack", stack_size_task, (void *)&size, &OS_TASK_DEFAULT_PARAMS) != (OsTaskId)OS_INVALID_TASK_ID);
+    for (int i = 0; i < 3000 && size == 0; i++)
+    {
+        nanosleep(&(struct timespec){.tv_nsec = 10 * 1000 * 1000}, NULL);
+    }
+    printf("         a task has a %zu KB stack\n", size / 1024);
+    fflush(stdout);
+    assert(size >= 1024 * 1024);
+}
+
 static void ending_task(void *arg)
 {
     (void)arg;
-    osDeleteTask(OS_SELF_TASK_ID);
+    osDeleteTask((OsTaskId)OS_SELF_TASK_ID);
 }
 
 /* Tasks that end themselves (a stream, a TAP being generated) give their stack back: nothing joins a task, and a
